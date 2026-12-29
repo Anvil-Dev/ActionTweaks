@@ -18,10 +18,13 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -32,8 +35,9 @@ public final class ChatAndUiHandler {
     private static final ChatAndUiHandler INSTANCE = new ChatAndUiHandler();
 
     private String savedChatDraft = "";
-    private String copiedSignClipboard = "";
+    private @Nullable String[] copiedSignLines;
     private boolean wasDead = false;
+    private boolean wasPlayerListForced = false;
     private final Map<String, Long> lastPotionWarnMs = new HashMap<>();
     private boolean initialized = false;
 
@@ -65,37 +69,91 @@ public final class ChatAndUiHandler {
         }
     }
 
+    private static List<EditBox> collectSignEditBoxes(@NotNull AbstractSignEditScreen screen) {
+        List<EditBox> boxes = new ArrayList<>(4);
+        for (var child : screen.children()) {
+            if (child instanceof EditBox box) {
+                boxes.add(box);
+                if (boxes.size() >= 4) {
+                    break;
+                }
+            }
+        }
+        return boxes;
+    }
+
     private void onScreenInitPost(@NotNull ScreenEvent.Init.Post event) {
         var screen = event.getScreen();
 
-        // Sign Copy/Paste buttons
-        if (ActionTweaksClientRules.signCopy && screen instanceof AbstractSignEditScreen) {
-            event.addListener(Button.builder(Component.literal("Copy Sign"), b -> {
-                Minecraft mc = Minecraft.getInstance();
-                this.copiedSignClipboard = mc.keyboardHandler.getClipboard();
-                RGClientNotifier.toast(Component.literal("Sign buffer saved"), RGClientNotifier.COLOR_INFO);
-            }).bounds(screen.width / 2 - 102, screen.height - 52, 98, 20).build());
-
-            event.addListener(Button.builder(Component.literal("Paste Sign"), b -> {
-                Minecraft mc = Minecraft.getInstance();
-                if (!this.copiedSignClipboard.isEmpty()) {
-                    mc.keyboardHandler.setClipboard(this.copiedSignClipboard);
-                    RGClientNotifier.toast(Component.literal("Restored sign text to clipboard"), RGClientNotifier.COLOR_ENABLED);
+        // Sign Copy/Paste buttons (reads & writes the 4 SignLineEditBox widgets directly)
+        if (ActionTweaksClientRules.signCopy && screen instanceof AbstractSignEditScreen signScreen) {
+            event.addListener(Button.builder(
+                Component.translatableWithFallback("action_tweaks.gui.copy_sign", "Copy Sign"),
+                b -> {
+                    List<EditBox> boxes = collectSignEditBoxes(signScreen);
+                    String[] lines = new String[4];
+                    for (int i = 0; i < 4; i++) {
+                        lines[i] = i < boxes.size() ? boxes.get(i).getValue() : "";
+                    }
+                    this.copiedSignLines = lines;
+                    Minecraft.getInstance().keyboardHandler.setClipboard(String.join("\n", lines));
+                    RGClientNotifier.toast(
+                        Component.translatableWithFallback("action_tweaks.msg.sign_copied", "Copied sign text (4 lines)"),
+                        RGClientNotifier.COLOR_INFO
+                    );
                 }
-            }).bounds(screen.width / 2 + 4, screen.height - 52, 98, 20).build());
+            ).bounds(screen.width / 2 - 102, screen.height - 52, 98, 20).build());
+
+            event.addListener(Button.builder(
+                Component.translatableWithFallback("action_tweaks.gui.paste_sign", "Paste Sign"),
+                b -> {
+                    String[] lines = this.copiedSignLines;
+                    if (lines == null) {
+                        String clip = Minecraft.getInstance().keyboardHandler.getClipboard();
+                        if (clip != null && !clip.isEmpty()) {
+                            String[] split = clip.split("\\r?\\n", -1);
+                            lines = new String[4];
+                            for (int i = 0; i < 4; i++) {
+                                lines[i] = i < split.length ? split[i] : "";
+                            }
+                        }
+                    }
+                    if (lines == null) {
+                        RGClientNotifier.toast(
+                            Component.translatableWithFallback("action_tweaks.msg.sign_empty", "No sign text copied"),
+                            RGClientNotifier.COLOR_WARNING
+                        );
+                        return;
+                    }
+                    List<EditBox> boxes = collectSignEditBoxes(signScreen);
+                    for (int i = 0; i < boxes.size() && i < lines.length; i++) {
+                        boxes.get(i).setValue(lines[i] != null ? lines[i] : "");
+                    }
+                    RGClientNotifier.toast(
+                        Component.translatableWithFallback("action_tweaks.msg.sign_pasted", "Pasted sign text"),
+                        RGClientNotifier.COLOR_ENABLED
+                    );
+                }
+            ).bounds(screen.width / 2 + 4, screen.height - 52, 98, 20).build());
         }
 
         // Command Block quick utility buttons
         if (ActionTweaksClientRules.commandBlockExtraFields && screen instanceof AbstractCommandBlockEditScreen) {
-            event.addListener(Button.builder(Component.literal("Copy Cmd"), b -> {
-                for (var child : screen.children()) {
-                    if (child instanceof EditBox box) {
-                        Minecraft.getInstance().keyboardHandler.setClipboard(box.getValue());
-                        RGClientNotifier.toast(Component.literal("Copied command to clipboard"), RGClientNotifier.COLOR_INFO);
-                        break;
+            event.addListener(Button.builder(
+                Component.translatableWithFallback("action_tweaks.gui.copy_cmd", "Copy Cmd"),
+                b -> {
+                    for (var child : screen.children()) {
+                        if (child instanceof EditBox box) {
+                            Minecraft.getInstance().keyboardHandler.setClipboard(box.getValue());
+                            RGClientNotifier.toast(
+                                Component.translatableWithFallback("action_tweaks.msg.cmd_copied", "Copied command to clipboard"),
+                                RGClientNotifier.COLOR_INFO
+                            );
+                            break;
+                        }
                     }
                 }
-            }).bounds(8, 8, 76, 20).build());
+            ).bounds(8, 8, 76, 20).build());
         }
 
         // Chat persistent draft restore
@@ -123,11 +181,21 @@ public final class ChatAndUiHandler {
     private void onClientTick(@NotNull ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
-        if (player == null || mc.level == null) return;
+        if (player == null || mc.level == null) {
+            if (this.wasPlayerListForced && mc.options != null) {
+                mc.options.keyPlayerList.setDown(false);
+                this.wasPlayerListForced = false;
+            }
+            return;
+        }
 
-        // Player List Always On
+        // Player List Always On (cleanly release key when toggled OFF)
         if (ActionTweaksClientRules.playerListAlwaysOn) {
             mc.options.keyPlayerList.setDown(true);
+            this.wasPlayerListForced = true;
+        } else if (this.wasPlayerListForced) {
+            mc.options.keyPlayerList.setDown(false);
+            this.wasPlayerListForced = false;
         }
 
         // Print Death Coordinates

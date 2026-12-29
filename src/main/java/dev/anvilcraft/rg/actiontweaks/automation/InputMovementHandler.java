@@ -37,6 +37,8 @@ public final class InputMovementHandler {
     private int useTickCounter = 0;
     private float defaultFlySpeed = 0.05F;
     private boolean flySpeedModified = false;
+    private boolean forcedAttackDown = false;
+    private boolean forcedUseDown = false;
     private boolean initialized = false;
 
     private InputMovementHandler() {
@@ -93,7 +95,10 @@ public final class InputMovementHandler {
     private void onClientTick(@NotNull ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
-        if (player == null || mc.level == null || mc.gameMode == null) return;
+        if (player == null || mc.level == null || mc.gameMode == null) {
+            releaseForcedKeys(mc);
+            return;
+        }
 
         // Fly speed & deceleration
         if (ActionTweaksClientRules.flySpeed && player.getAbilities().flying) {
@@ -119,15 +124,62 @@ public final class InputMovementHandler {
         }
 
         if (mc.gui != null && mc.gui.screen() != null) {
+            releaseForcedKeys(mc);
             return;
         }
 
-        // Hold attack / hold use
+        // Hold attack / periodic hold attack (release cleanly when disabled)
         if (ActionTweaksClientRules.holdAttack) {
             mc.options.keyAttack.setDown(true);
+            this.forcedAttackDown = true;
+            this.attackTickCounter = 0;
+        } else if (ActionTweaksClientRules.periodicHoldAttack) {
+            this.attackTickCounter++;
+            int interval = Math.max(1, ActionTweaksClientRules.periodicAttackInterval);
+            mc.options.keyAttack.setDown((this.attackTickCounter % interval) < Math.max(1, interval / 2));
+            this.forcedAttackDown = true;
+        } else {
+            if (this.forcedAttackDown) {
+                mc.options.keyAttack.setDown(false);
+                this.forcedAttackDown = false;
+            }
+            if (ActionTweaksClientRules.periodicAttack) {
+                this.attackTickCounter++;
+                int interval = Math.max(1, ActionTweaksClientRules.periodicAttackInterval);
+                if (this.attackTickCounter >= interval) {
+                    this.attackTickCounter = 0;
+                    performAttack(mc, player);
+                }
+            } else {
+                this.attackTickCounter = 0;
+            }
         }
+
+        // Hold use / periodic hold use (release cleanly when disabled)
         if (ActionTweaksClientRules.holdUse) {
             mc.options.keyUse.setDown(true);
+            this.forcedUseDown = true;
+            this.useTickCounter = 0;
+        } else if (ActionTweaksClientRules.periodicHoldUse) {
+            this.useTickCounter++;
+            int interval = Math.max(1, ActionTweaksClientRules.periodicUseInterval);
+            mc.options.keyUse.setDown((this.useTickCounter % interval) < Math.max(1, interval / 2));
+            this.forcedUseDown = true;
+        } else {
+            if (this.forcedUseDown) {
+                mc.options.keyUse.setDown(false);
+                this.forcedUseDown = false;
+            }
+            if (ActionTweaksClientRules.periodicUse) {
+                this.useTickCounter++;
+                int interval = Math.max(1, ActionTweaksClientRules.periodicUseInterval);
+                if (this.useTickCounter >= interval) {
+                    this.useTickCounter = 0;
+                    performUse(mc, player);
+                }
+            } else {
+                this.useTickCounter = 0;
+            }
         }
 
         // Fast left/right click when physically holding button
@@ -137,33 +189,20 @@ public final class InputMovementHandler {
         if (ActionTweaksClientRules.fastRightClick && mc.options.keyUse.isDown()) {
             performUse(mc, player);
         }
+    }
 
-        // Periodic attack / periodic hold attack
-        if (ActionTweaksClientRules.periodicAttack || ActionTweaksClientRules.periodicHoldAttack) {
-            this.attackTickCounter++;
-            int interval = Math.max(1, ActionTweaksClientRules.periodicAttackInterval);
-            if (ActionTweaksClientRules.periodicHoldAttack) {
-                mc.options.keyAttack.setDown((this.attackTickCounter % interval) < Math.max(1, interval / 2));
-            } else if (this.attackTickCounter >= interval) {
-                this.attackTickCounter = 0;
-                performAttack(mc, player);
+    private void releaseForcedKeys(Minecraft mc) {
+        if (this.forcedAttackDown) {
+            if (mc.options != null) {
+                mc.options.keyAttack.setDown(false);
             }
-        } else {
-            this.attackTickCounter = 0;
+            this.forcedAttackDown = false;
         }
-
-        // Periodic use / periodic hold use
-        if (ActionTweaksClientRules.periodicUse || ActionTweaksClientRules.periodicHoldUse) {
-            this.useTickCounter++;
-            int interval = Math.max(1, ActionTweaksClientRules.periodicUseInterval);
-            if (ActionTweaksClientRules.periodicHoldUse) {
-                mc.options.keyUse.setDown((this.useTickCounter % interval) < Math.max(1, interval / 2));
-            } else if (this.useTickCounter >= interval) {
-                this.useTickCounter = 0;
-                performUse(mc, player);
+        if (this.forcedUseDown) {
+            if (mc.options != null) {
+                mc.options.keyUse.setDown(false);
             }
-        } else {
-            this.useTickCounter = 0;
+            this.forcedUseDown = false;
         }
     }
 

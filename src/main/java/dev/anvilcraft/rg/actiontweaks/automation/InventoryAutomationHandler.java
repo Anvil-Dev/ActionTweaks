@@ -39,7 +39,7 @@ public final class InventoryAutomationHandler {
     private Item lastMainHandItem = Items.AIR;
     private int lastSelectedSlot = -1;
     private int lastTotalXp = -1;
-    private boolean wasInAir = false;
+    private int elytraSwapCooldownTicks = 0;
     private boolean initialized = false;
 
     private InventoryAutomationHandler() {
@@ -160,16 +160,23 @@ public final class InventoryAutomationHandler {
     }
 
     private void handleAutoElytra(Minecraft mc, LocalPlayer player) {
+        if (this.elytraSwapCooldownTicks > 0) {
+            this.elytraSwapCooldownTicks--;
+        }
         if (!ActionTweaksClientRules.autoSwitchElytra || mc.gameMode == null) return;
-        boolean inAir = !player.onGround() && !player.isInWater() && player.getDeltaMovement().y < -0.15;
+        if (this.elytraSwapCooldownTicks > 0) return;
+
+        boolean fallingInAir = !player.onGround() && !player.isInWater() && !player.isFallFlying()
+            && player.getDeltaMovement().y < -0.15;
         ItemStack chest = player.getItemBySlot(EquipmentSlot.CHEST);
-        if (inAir && !this.wasInAir && !chest.is(Items.ELYTRA) && mc.options.keyJump.isDown()) {
+        if (fallingInAir && !chest.is(Items.ELYTRA) && mc.options.keyJump.isDown()) {
             int elytraSlot = findMainInventorySlot(player.getInventory(), Items.ELYTRA);
             if (elytraSlot >= 9) {
                 // Chestplate armor slot in player inventory menu is index 6
                 mc.gameMode.handleContainerInput(0, elytraSlot, 0, ContainerInput.PICKUP, player);
                 mc.gameMode.handleContainerInput(0, 6, 0, ContainerInput.PICKUP, player);
                 mc.gameMode.handleContainerInput(0, elytraSlot, 0, ContainerInput.PICKUP, player);
+                this.elytraSwapCooldownTicks = 6;
                 RGClientNotifier.actionBar("Auto-equipped Elytra");
             }
         } else if (player.onGround() && chest.is(Items.ELYTRA)) {
@@ -178,9 +185,9 @@ public final class InventoryAutomationHandler {
                 mc.gameMode.handleContainerInput(0, armorSlot, 0, ContainerInput.PICKUP, player);
                 mc.gameMode.handleContainerInput(0, 6, 0, ContainerInput.PICKUP, player);
                 mc.gameMode.handleContainerInput(0, armorSlot, 0, ContainerInput.PICKUP, player);
+                this.elytraSwapCooldownTicks = 6;
             }
         }
-        this.wasInAir = inAir;
     }
 
     private boolean isAllowedForRestock(Item item) {
@@ -202,21 +209,34 @@ public final class InventoryAutomationHandler {
 
     private static void selectBestTool(LocalPlayer player, BlockState target) {
         Inventory inv = player.getInventory();
-        int bestSlot = inv.getSelectedSlot();
-        float bestScore = -1.0F;
+        int currentSlot = inv.getSelectedSlot();
+        int bestSlot = currentSlot;
+        ItemStack currentStack = inv.getItem(currentSlot);
+        float bestScore = (!currentStack.isEmpty() && !(ActionTweaksClientRules.swapAlmostBrokenTools && isAlmostBroken(currentStack)))
+            ? Math.max(1.0F, scoreTool(currentStack, target))
+            : 1.0F;
         for (int i = 0; i < 9; i++) {
+            if (i == currentSlot) continue;
             ItemStack stack = inv.getItem(i);
+            if (stack.isEmpty()) continue;
             if (ActionTweaksClientRules.swapAlmostBrokenTools && isAlmostBroken(stack)) continue;
-            float speed = stack.getDestroySpeed(target);
-            if (ActionTweaksClientRules.toolSwitchPreferSilkTouch && hasSilkTouch(stack)) {
-                speed += 5.0F;
-            }
-            if (speed > bestScore) {
+            float speed = scoreTool(stack, target);
+            if (speed > bestScore + 0.01F) {
                 bestScore = speed;
                 bestSlot = i;
             }
         }
-        inv.setSelectedSlot(bestSlot);
+        if (bestSlot != currentSlot) {
+            inv.setSelectedSlot(bestSlot);
+        }
+    }
+
+    private static float scoreTool(ItemStack stack, BlockState target) {
+        float speed = stack.getDestroySpeed(target);
+        if (ActionTweaksClientRules.toolSwitchPreferSilkTouch && hasSilkTouch(stack)) {
+            speed += 5.0F;
+        }
+        return speed;
     }
 
     private static void selectBestWeapon(LocalPlayer player) {
